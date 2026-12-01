@@ -15,6 +15,16 @@ if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ASPNETCORE_URLS")))
     builder.WebHost.UseUrls($"http://+:{port ?? "8080"}");
 }
 
+// Disable Kestrel's minimum request-body data rate. The default (240 bytes/s)
+// aborts slow/large request bodies (e.g. Hermes cron prompts ~20KB) with
+// "Reading the request body timed out due to data arriving too slowly", which
+// ParseBody turns into a 400 "request body must be JSON". See MinRequestBodyDataRate.
+builder.WebHost.ConfigureKestrel(o =>
+{
+    o.Limits.MinRequestBodyDataRate = null;
+    o.Limits.MinResponseDataRate = null;
+});
+
 var app = builder.Build();
 
 // ---------------- error handling ----------------
