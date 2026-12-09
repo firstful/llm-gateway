@@ -11,8 +11,7 @@ namespace LlmGateway;
 /// /v1/responses, aggregating multiple upstream LLM providers. Model names are
 /// prefixed by provider (case-insensitive):
 ///
-///   OCZ-&lt;model&gt;    -> opencode zen  (https://opencode.ai/zen/v1) — main API,
-///                     free models live here under their own ids
+///   OCZ-&lt;model&gt;    -> REMOVED 2026-12-09 (was opencode zen; superseded by OCG)
 ///   OCG-&lt;model&gt;    -> opencode-go   (https://opencode.ai/zen/go/v1) — weekly-capped
 ///   LOCAL-&lt;model&gt;  -> local GPU     (llama-ctrl; ONLY when LOCAL_ENABLED=1)
 ///   ALI-&lt;model&gt;    -> Alibaba Token Plan (token-plan.*.maas... OpenAI-compat;
@@ -197,12 +196,7 @@ public static class Providers
 
     static readonly ConcurrentDictionary<string, (DateTime At, HashSet<string>? Ids)> ModelsCache = new();
 
-    // OCZ (opencode.ai/zen/v1) serves some models under ids that differ from
-    // OCG's /go endpoint. Known renames that don't fit the -free suffix rule.
-    static readonly Dictionary<string, string> OczAliases = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["ox-alpha-free"] = "x-preview-f-free",
-    };
+    // OCZ aliases removed 2026-12-09 with the OCZ provider.
 
     /// <summary>
     /// Automatic model resolution for auto chain legs: map the desired
@@ -216,10 +210,9 @@ public static class Providers
     {
         var list = new List<Provider>
         {
-            new() { Key = "or", Label = "OR", BaseUrl = Env.EnvOr("OR_BASE_URL", "https://openrouter.ai/api/v1").TrimEnd('/'), ApiKey = Env.EnvOr("OR_API_KEY", "") },
-            new() { Key = "ocz", Label = "OCZ", BaseUrl = Env.EnvOr("OCZ_BASE_URL", "https://opencode.ai/zen/v1").TrimEnd('/'),
-                // same OpenCode workspace key serves both zen endpoints — default to the OCG key
-                ApiKey = Env.EnvOr("OCZ_API_KEY", Env.EnvOr("OCG_API_KEY", "")) },
+            // OR (OpenRouter) and OCZ (OpenCode Zen) removed 2026-12-09 — the
+            // scorer routes everything through OpenCode Go; those two providers
+            // were dead weight advertising prefixes no client uses.
             new() { Key = "ocg", Label = "OCG", BaseUrl = Env.EnvOr("OCG_BASE_URL", "").TrimEnd('/'), ApiKey = Env.EnvOr("OCG_API_KEY", "") },
         };
         // Alibaba Token Plan — opt-in via ALI_API_KEY. Exists as the fallback
@@ -403,7 +396,7 @@ public static class Providers
                 $"model '{m}': the scorer's first ranking pass has not completed yet{hint}; retry in a few seconds");
         }
 
-        foreach (var key in new[] { "or", "ocz", "ocg", "local", "ali" })
+        foreach (var key in new[] { "ocg", "local", "ali" })
         {
             if (!low.StartsWith(key + "-")) continue;
             var upstream = m[(key.Length + 1)..].Trim();
@@ -413,7 +406,7 @@ public static class Providers
         }
 
         throw new ApiError(404,
-            $"unknown model '{m}'. Use a provider prefix (OR-/OCZ-/OCG-/LOCAL-/ALI-), 'auto', 'free', or 'auto-vision'.");
+            $"unknown model '{m}'. Use a provider prefix (OCG-/LOCAL-/ALI-), 'auto', 'free', or 'auto-vision'.");
     }
 
     /// <summary>Fire one request at one provider. stream=true -> SSE relay path.</summary>
@@ -442,7 +435,7 @@ public static class Providers
     /// </summary>
     public static void NormalizeReasoningEffort(JsonObject body, string providerKey)
     {
-        if (providerKey is not ("ocg" or "ocz")) return;
+        if (providerKey != "ocg") return;
 
         // OCG rejects message-level "name" fields ([invalid_request_error]
         // "name is not supported by this endpoint"). Strip them — the field is

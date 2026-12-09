@@ -38,7 +38,7 @@ public static class ModelMetrics
         int c = m.IndexOf(':');
         if (c <= 0) return m;
         var prefix = m[..c];
-        if (prefix is "ocg" or "ocz" or "or" or "local")
+        if (prefix is "ocg" or "local" or "ali")
             return m[(c + 1)..];
         return m;
     }
