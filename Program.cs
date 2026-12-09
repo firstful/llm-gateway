@@ -263,7 +263,10 @@ app.MapPost("/v1/session/clear", (HttpContext ctx) =>
 // ---------------- /v1/models ----------------
 app.MapGet("/v1/models", async () =>
 {
-    var ids = new List<string> { "auto", "free", "auto-vision" };
+    // NOTE: 'auto-vision' is intentionally NOT advertised — clients send images
+    // to 'auto' and the serving path upgrades them to the vision route
+    // transparently. The alias still resolves for anyone who uses it.
+    var ids = new List<string> { "auto", "free" };
     foreach (var p in Providers.All)
     {
         var served = await Providers.ProviderModelsAsync(p.Key);
