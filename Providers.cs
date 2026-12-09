@@ -14,9 +14,10 @@ namespace LlmGateway;
 ///   OCZ-&lt;model&gt;    -> REMOVED 2026-12-09 (was opencode zen; superseded by OCG)
 ///   OCG-&lt;model&gt;    -> opencode-go   (https://opencode.ai/zen/go/v1) — weekly-capped
 ///   LOCAL-&lt;model&gt;  -> local GPU     (llama-ctrl; ONLY when LOCAL_ENABLED=1)
-///   ALI-&lt;model&gt;    -> Alibaba Token Plan (token-plan.*.maas... OpenAI-compat;
-///                     ONLY when ALI_API_KEY is set — doubles as the last-resort
-///                     fallback leg when every OCG leg 429s on its quota window)
+///   ALI-&lt;model&gt;    -> Alibaba Token Plan (token-plan.*.maas... OpenAI-compat).
+///                     Only used as the terminal fallback of the aut* meta-models
+///                     (auto/auto-vision/vision) when OCG 429s; the one model it
+///                     serves there is qwen3.8-flash (ALI_FALLBACK_MODEL).
 ///   auto / free   -> the scorer-ranked list (free tier first, gated on
 ///                     reliability, speed and the OpenCode Go quota windows);
 ///                     the serving path just walks it top to bottom
@@ -215,9 +216,10 @@ public static class Providers
             // were dead weight advertising prefixes no client uses.
             new() { Key = "ocg", Label = "OCG", BaseUrl = Env.EnvOr("OCG_BASE_URL", "").TrimEnd('/'), ApiKey = Env.EnvOr("OCG_API_KEY", "") },
         };
-        // Alibaba Token Plan — opt-in via ALI_API_KEY. Exists as the fallback
-        // provider when OpenCode Go's weekly quota windows answer 429; the key
-        // is paid plan capacity, so it must never outrank an OCG leg.
+        // Alibaba Token Plan — opt-in via ALI_API_KEY. Exists ONLY as the terminal
+        // fallback for the aut* meta-models when OpenCode Go's quota windows 429.
+        // Paid plan capacity, so it must never outrank an OCG leg, and no other
+        // alias chain (incl. `free`) includes it.
         var aliKey = Env.EnvOr("ALI_API_KEY", "");
         if (aliKey.Length > 0)
         {
@@ -342,10 +344,12 @@ public static class Providers
             _ => ranked,
         };
         var chain = picks.Select(m => (Key: "ocg", Upstream: m)).ToList();
-        // Terminal fallback leg: walked only after every OCG leg has failed
-        // (in practice: the 429 quota wall). Dropped for vision aliases,
-        // since the Token Plan fallback model is not multimodal.
-        if (ByKey("ali") is not null && low is not ("auto-vision" or "vision")
+        // Terminal fallback leg, by operator request (2026-12-09): the `aut*`
+        // meta-models fall back to EXACTLY one model — Alibaba Token Plan
+        // qwen3.8-flash — once every OCG leg has failed (the 429 quota wall).
+        // `free` deliberately gets no fallback: its callers chose free-tier.
+        bool autAlias = low is "auto" or "auto-vision" or "vision";
+        if (autAlias && ByKey("ali") is not null
             && !chain.Any(c => c.Upstream == Env.AliFallbackModel))
             chain.Add(("ali", Env.AliFallbackModel));
         return chain;
