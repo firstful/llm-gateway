@@ -15,6 +15,9 @@ namespace LlmGateway;
 ///                     free models live here under their own ids
 ///   OCG-&lt;model&gt;    -> opencode-go   (https://opencode.ai/zen/go/v1) — weekly-capped
 ///   LOCAL-&lt;model&gt;  -> local GPU     (llama-ctrl; ONLY when LOCAL_ENABLED=1)
+///   ALI-&lt;model&gt;    -> Alibaba Token Plan (token-plan.*.maas... OpenAI-compat;
+///                     ONLY when ALI_API_KEY is set — doubles as the last-resort
+///                     fallback leg when every OCG leg 429s on its quota window)
 ///   auto / free   -> the scorer-ranked list (free tier first, gated on
 ///                     reliability, speed and the OpenCode Go quota windows);
 ///                     the serving path just walks it top to bottom
@@ -34,6 +37,9 @@ public static class Env
     // ModelScorerService — there is no hand-maintained chain any more.
     public static string AutoModel { get; } = EnvOr("AUTO_MODEL", "mimo-v2.5");
     public static string LocalModel { get; } = EnvOr("LOCAL_MODEL", "lfm2.5-2.6b");
+    // Last-resort fallback model served by the Alibaba Token Plan leg, appended
+    // after the OCG legs so it only answers when they are quota-blocked (429).
+    public static string AliFallbackModel { get; } = EnvOr("ALI_FALLBACK_MODEL", "qwen3.8-flash");
     public static int ModelsCacheTtl { get; } = IntOr("MODELS_CACHE_TTL", 300);
 
     // Operator model pin (see ModelPin). The pin file sits beside the session
@@ -216,6 +222,19 @@ public static class Providers
                 ApiKey = Env.EnvOr("OCZ_API_KEY", Env.EnvOr("OCG_API_KEY", "")) },
             new() { Key = "ocg", Label = "OCG", BaseUrl = Env.EnvOr("OCG_BASE_URL", "").TrimEnd('/'), ApiKey = Env.EnvOr("OCG_API_KEY", "") },
         };
+        // Alibaba Token Plan — opt-in via ALI_API_KEY. Exists as the fallback
+        // provider when OpenCode Go's weekly quota windows answer 429; the key
+        // is paid plan capacity, so it must never outrank an OCG leg.
+        var aliKey = Env.EnvOr("ALI_API_KEY", "");
+        if (aliKey.Length > 0)
+        {
+            list.Add(new Provider
+            {
+                Key = "ali", Label = "ALI",
+                BaseUrl = Env.EnvOr("ALI_BASE_URL", "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1").TrimEnd('/'),
+                ApiKey = aliKey,
+            });
+        }
         if (LocalEnabled)
         {
             list.Add(new Provider
@@ -329,7 +348,14 @@ public static class Providers
             "auto-vision" or "vision" => Array.FindAll(ranked, ModelScorerService.IsMultimodal),
             _ => ranked,
         };
-        return picks.Select(m => (Key: "ocg", Upstream: m)).ToList();
+        var chain = picks.Select(m => (Key: "ocg", Upstream: m)).ToList();
+        // Terminal fallback leg: walked only after every OCG leg has failed
+        // (in practice: the 429 quota wall). Dropped for vision aliases,
+        // since the Token Plan fallback model is not multimodal.
+        if (ByKey("ali") is not null && low is not ("auto-vision" or "vision")
+            && !chain.Any(c => c.Upstream == Env.AliFallbackModel))
+            chain.Add(("ali", Env.AliFallbackModel));
+        return chain;
     }
 
     /// <summary>Ordered (provider_key, upstream_model) route list for a model name.
@@ -377,7 +403,7 @@ public static class Providers
                 $"model '{m}': the scorer's first ranking pass has not completed yet{hint}; retry in a few seconds");
         }
 
-        foreach (var key in new[] { "or", "ocz", "ocg", "local" })
+        foreach (var key in new[] { "or", "ocz", "ocg", "local", "ali" })
         {
             if (!low.StartsWith(key + "-")) continue;
             var upstream = m[(key.Length + 1)..].Trim();
@@ -387,7 +413,7 @@ public static class Providers
         }
 
         throw new ApiError(404,
-            $"unknown model '{m}'. Use a provider prefix (OR-/OCZ-/OCG-/LOCAL-), 'auto', 'free', or 'auto-vision'.");
+            $"unknown model '{m}'. Use a provider prefix (OR-/OCZ-/OCG-/LOCAL-/ALI-), 'auto', 'free', or 'auto-vision'.");
     }
 
     /// <summary>Fire one request at one provider. stream=true -> SSE relay path.</summary>
