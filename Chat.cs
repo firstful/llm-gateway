@@ -934,6 +934,7 @@ public static class Chat
                     var role = item["role"]?.GetValue<string>() ?? "user";
                     var content = item["content"];
                     string text;
+                    JsonArray? imgParts = null;
                     if (content is JsonValue cv && cv.TryGetValue<string>(out var s)) text = s;
                     else if (content is JsonArray parts)
                     {
@@ -941,14 +942,39 @@ public static class Chat
                         foreach (var p in parts)
                         {
                             if (p is not JsonObject po) continue;
-                            var pt = po["type"]?.GetValue<string>();
+                            var pt = po["type"]?.GetValue<string>()?.ToLowerInvariant();
                             if (pt is "input_text" or "output_text" or "text")
                                 sb.Append(po["text"]?.GetValue<string>() ?? "");
+                            else if (pt is "input_image" or "image" or "image_url")
+                            {
+                                // The canonical Responses shape nests images inside
+                                // `message` content arrays — they used to be dropped
+                                // here while top-level input_image items were mapped.
+                                // Convert them to chat.completions image_url parts so
+                                // the vision leg actually sees them.
+                                var url = po["image_url"]?.GetValue<string>() ?? po["url"]?.GetValue<string>() ?? po["file_id"]?.GetValue<string>();
+                                if (string.IsNullOrEmpty(url) && po["image_url"] is JsonObject iuo) url = iuo["url"]?.GetValue<string>();
+                                if (string.IsNullOrEmpty(url)) continue;
+                                imgParts ??= new JsonArray();
+                                imgParts.Add(new JsonObject
+                                {
+                                    ["type"] = "image_url",
+                                    ["image_url"] = new JsonObject { ["url"] = url },
+                                });
+                            }
                         }
                         text = sb.ToString();
                     }
                     else text = "";
-                    if (!string.IsNullOrWhiteSpace(text))
+                    if (imgParts is not null)
+                    {
+                        var mixed = new JsonArray();
+                        if (!string.IsNullOrWhiteSpace(text))
+                            mixed.Add(new JsonObject { ["type"] = "text", ["text"] = text });
+                        foreach (var ip in imgParts) mixed.Add(ip!.DeepClone());
+                        messages.Add(new JsonObject { ["role"] = role, ["content"] = mixed });
+                    }
+                    else if (!string.IsNullOrWhiteSpace(text))
                         messages.Add(new JsonObject { ["role"] = role, ["content"] = text });
                     break;
                 }
@@ -1084,8 +1110,14 @@ public static class Chat
         {
             foreach (var n in topIn)
             {
-                if (n is JsonObject o && (o["type"]?.GetValue<string>()?.ToLowerInvariant() is "input_image" or "image" or "image_url"))
+                if (n is not JsonObject o) continue;
+                if (o["type"]?.GetValue<string>()?.ToLowerInvariant() is "input_image" or "image" or "image_url")
                     hasImage = true;
+                // canonical shape: images nested in `message` content arrays
+                if (o["content"] is JsonArray parts)
+                    foreach (var pn in parts)
+                        if (pn is JsonObject po && po["type"]?.GetValue<string>()?.ToLowerInvariant() is "input_image" or "image" or "image_url")
+                            hasImage = true;
             }
         }
         model = AutoVisionForImage(model, hasImage)!;
