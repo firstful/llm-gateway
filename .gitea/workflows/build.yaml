@@ -8,3 +8,11 @@ jobs:
     with:
       image: reeds/llm-gateway
     secrets: inherit
+  gitops-bump:
+    needs: build
+    uses: reeds/ci-pipelines/.gitea/workflows/gitops-bump.yml@main
+    with:
+      image: reeds/llm-gateway
+      service: llm
+      sha: ${{ github.sha }}
+    secrets: inherit
