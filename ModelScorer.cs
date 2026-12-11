@@ -64,6 +64,22 @@ public static class ModelMetrics
         if (status == 429) Interlocked.Increment(ref c.RateLimited);
     }
 
+    // Weight of one tool-omission turn in the fail counter. An omission is a
+    // 200 that promised work and did none, so it counts harder than one
+    // transport blip: chronic omitters fall through the reliability gate.
+    const long ToolOmissionWeight = 3;
+
+    /// <summary>Record a planned-but-not-executed turn: tools were offered,
+    /// the model replied with a text-only "stop" promising an action, and no
+    /// tool call came back. Folds into Fail so tool-calling completion, not
+    /// just HTTP success, feeds the reliability signal.</summary>
+    public static void ToolOmission(string model)
+    {
+        var c = Get(model);
+        Interlocked.Add(ref c.Fail, ToolOmissionWeight);
+        Console.Error.WriteLine($"[tool-omis] {Key(model)}");
+    }
+
     /// <summary>Restore persisted counters at startup.</summary>
     public static void Seed(string model, long ok, long fail, long rl, long reqs,
         double usd, long prompt, long completion, long cached, long decayedAtUnix = 0)
@@ -314,8 +330,12 @@ public sealed class SessionPrunerService : BackgroundService
 public sealed class ModelScorerService : BackgroundService
 {
     const string ApiJson = "https://models.opencode.ai/api.json";
+    // muse-spark-contributor: chronically unreliable. beam-contributor
+    // (2026-12-11): repeatedly ends tool-bearing turns with a text promise
+    // and no tool call; its HTTP reliability stayed 0.995 because those
+    // turns are 200s, so the scorer could not see the failure.
     static readonly Regex Blacklist =
-        new(@"muse.*spark.*contributor", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        new(@"(muse.*spark.*contributor|beam-contributor)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     // tunables
     const int RefreshMinutes = 5;

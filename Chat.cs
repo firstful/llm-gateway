@@ -142,6 +142,44 @@ public static class Chat
         return m.Equals("auto", StringComparison.OrdinalIgnoreCase) ? "auto-vision" : model;
     }
 
+    /// <summary>Tools on the request, plus a text "stop" whose content sounds
+    /// like an action promise and carries no tool_calls: planned but not
+    /// executed. Conservative on purpose — legit text answers that merely
+    /// mention an action ("the weather will be...") must not count.</summary>
+    static bool IsToolOmission(JsonObject? body, string? content, JsonNode? toolCalls, string? finish)
+    {
+        if (body?["tools"] is not JsonArray tools || tools.Count == 0) return false;
+        if (toolCalls is JsonArray tc && tc.Count > 0) return false;
+        if (!string.Equals(finish, "stop", StringComparison.Ordinal)) return false;
+        if (string.IsNullOrWhiteSpace(content)) return false;
+        var c = content.ToLowerInvariant();
+        return c.Contains("let me") || c.Contains("i'll run") || c.Contains("i'll call")
+            || c.Contains("i'll execute") || c.Contains("i'll check") || c.Contains("i will run")
+            || c.Contains("next i'll") || c.Contains("next, i'll")
+            || c.Contains("let's run") || c.Contains("going to run") || c.Contains("about to run");
+    }
+
+    /// <summary>Finish reason + whether any tool_call appeared in an SSE body.</summary>
+    static (string? Finish, bool HasToolCalls) SseFinishAndTools(byte[] raw)
+    {
+        string? finish = null; var has = false;
+        foreach (var line in Encoding.UTF8.GetString(raw).Split('\n'))
+        {
+            var t = line.Trim();
+            if (!t.StartsWith("data:")) continue;
+            var payload = t[5..].Trim();
+            if (payload.Length == 0 || payload == "[DONE]") continue;
+            JsonObject? obj;
+            try { obj = JsonNode.Parse(payload) as JsonObject; } catch { continue; }
+            if (obj is null) continue;
+            var choice = FirstChoice(obj);
+            if (choice is null) continue;
+            if (choice["finish_reason"]?.GetValue<string>() is { } f) finish = f;
+            if (choice["delta"]?["tool_calls"] is JsonArray) has = true;
+        }
+        return (finish, has);
+    }
+
     /// <summary>Reconstruct assistant content from OpenAI SSE stream bytes.</summary>
     static string SseReplyText(byte[] raw)
     {
@@ -569,6 +607,9 @@ public static class Chat
                     if (status < 400)
                     {
                         var reply = FirstChoice(content as JsonObject)?["message"]?["content"]?.GetValue<string>() ?? "";
+                        if (IsToolOmission(body, reply, FirstChoice(content as JsonObject)?["message"]?["tool_calls"],
+                            FirstChoice(content as JsonObject)?["finish_reason"]?.GetValue<string>()))
+                            ModelMetrics.ToolOmission(servedModel);
                         TeeTurn(ctx, body["messages"] as JsonArray, reply);
                         if (Providers.IsThinkingModel(upstream)) Providers.CacheReasoningEcho(content);
                         SaveSessionFrom(ctx, new Sessions.Turn(
@@ -775,6 +816,9 @@ public static class Chat
                 var servedModel = $"{key}:{upstream}";
                 if (status < 400)
                 {
+                    var (fin, hasTc) = SseFinishAndTools(raw);
+                    if (IsToolOmission(body, reply, hasTc ? new JsonArray(new JsonObject()) : null, fin))
+                        ModelMetrics.ToolOmission(servedModel);
                     TeeTurn(ctx, body["messages"] as JsonArray, reply);
                     if (Providers.IsThinkingModel(upstream)) Providers.CacheReasoningEchoFromSse(raw);
                     if (!string.IsNullOrEmpty(sid) && !string.IsNullOrWhiteSpace(reply))

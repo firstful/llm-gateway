@@ -272,7 +272,17 @@ app.MapGet("/v1/models", async () =>
         var served = await Providers.ProviderModelsAsync(p.Key);
         if (served is null) served = new HashSet<string> { Env.AutoModel }; // can't verify -> advertise default only
         foreach (var mid in served.OrderBy(x => x, StringComparer.Ordinal))
+        {
+            // Chat-capable models only. The ALI catalog mixes in audio TTS/ASR,
+            // image/video generators and routers that cannot chat or call
+            // tools; advertising them invites a client to select a dead end.
+            var lm = mid.ToLowerInvariant();
+            if (p.Key == "ali" && (lm == "auto" || lm.Contains("audio") || lm.Contains("tts")
+                || lm.Contains("asr") || lm.Contains("image") || lm.Contains("video")
+                || lm.Contains("decision") || lm.Contains("happywan")))
+                continue;
             ids.Add($"{p.Label}-{mid}");
+        }
     }
     // de-dup preserving order
     var seen = new HashSet<string>();
